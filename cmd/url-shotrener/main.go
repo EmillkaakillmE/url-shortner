@@ -3,11 +3,14 @@ package main
 import (
 	"UrlShortener/internal/config"
 	"UrlShortener/internal/http-server/handlers/url/redirect"
+
+	//"UrlShortener/internal/http-server/handlers/url/redirect"
 	"UrlShortener/internal/http-server/handlers/url/save"
 	"UrlShortener/internal/http-server/middleware/logger"
 	"UrlShortener/internal/lib/logger/handlers/slogpretty"
 	"UrlShortener/internal/lib/logger/slogUtil"
-	"UrlShortener/internal/storage/sqlite"
+	"UrlShortener/internal/storage/postgres"
+	"UrlShortener/internal/storage/redis"
 	"log/slog"
 	"net/http"
 	"os"
@@ -24,23 +27,22 @@ const (
 )
 
 func main() {
-	cfg := config.MustLoad("config/local.yaml")
+	cfg := config.MustLoad()
 
-	log := setupLogger(cfg.Env)
+	log := setupLogger(cfg.Node)
 
-	log.Info("starting url-shortener", slog.String("env", cfg.Env))
+	log.Info("starting url-shortener", slog.String("env", cfg.Node))
 	log.Debug("debug messages are enabled")
 
-	storage, err := sqlite.New(cfg.StoragePath)
+	storage, err := postgres.New(cfg.DatabaseUrl, log)
+	cache, err := redis.New(cfg.CacheUrl, log)
 	if err != nil {
 		log.Error("failed to init storage", slogUtil.Err(err))
 		os.Exit(1)
 	}
-
 	_ = storage
 
 	router := chi.NewRouter()
-
 	//region Middleware
 	router.Use(middleware.RequestID) //Всовывает в контекст каждого запроса уникальный ID, под которым можно объединить последующие логи
 	router.Use(middleware.RealIP)    //Детектит IP пользователя
@@ -49,20 +51,17 @@ func main() {
 	router.Use(middleware.Recoverer) // Восстанавливает работу приложения при панике\
 	router.Use(middleware.URLFormat) // Добавляет шаблонизатор для URL в роутере
 	//endregion
+	router.Post("/api/url", save.New(log, storage, cache))
+	router.Get("/{alias}", redirect.New(log, storage, cache))
 
-	router.Post("/api/url", save.New(log, storage))
-	router.Get("/{alias}", redirect.New(log, storage))
-
-	log.Info("Starting server on ", cfg.Address, "")
-
+	log.Info("Starting server on ", cfg.ApiAddress, "")
 	srv := &http.Server{
-		Addr:              cfg.Address,
+		Addr:              cfg.ApiAddress,
 		Handler:           router,
-		ReadHeaderTimeout: cfg.HttpServer.Timeout,
-		WriteTimeout:      cfg.HttpServer.Timeout,
-		IdleTimeout:       cfg.HttpServer.Timeout,
+		ReadHeaderTimeout: cfg.Timeout,
+		WriteTimeout:      cfg.Timeout,
+		IdleTimeout:       cfg.IdleTimeout,
 	}
-
 	err = srv.ListenAndServe()
 	if err != nil {
 		log.Error("failed to start server", slogUtil.Err(err))
@@ -70,10 +69,10 @@ func main() {
 	}
 }
 
-func setupLogger(env string) *slog.Logger {
+func setupLogger(node string) *slog.Logger {
 	var log *slog.Logger
 
-	switch env {
+	switch node {
 	case envLocal:
 		log = setupPrettyLog()
 

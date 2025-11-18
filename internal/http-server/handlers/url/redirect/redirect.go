@@ -16,7 +16,11 @@ type URLGetter interface {
 	GetURL(alias string) (string, error)
 }
 
-func New(log *slog.Logger, urlGetter URLGetter) http.HandlerFunc {
+type URLCache interface {
+	GetURL(alias string) (string, error)
+}
+
+func New(log *slog.Logger, urlGetter URLGetter, cache URLCache) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		const op = "handlers.url.redirect.New"
 
@@ -26,6 +30,13 @@ func New(log *slog.Logger, urlGetter URLGetter) http.HandlerFunc {
 		if alias == "" {
 			log.Info("alias is empty")
 			render.JSON(w, r, render.M{"error": "alias is empty"})
+			return
+		}
+
+		resUrl, err := cache.GetURL(alias)
+		if err == nil {
+			log.Info("redirecting to url from cache", slog.String("url", resUrl))
+			http.Redirect(w, r, resUrl, http.StatusMovedPermanently)
 			return
 		}
 

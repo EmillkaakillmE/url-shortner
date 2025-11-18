@@ -8,6 +8,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"time"
 
 	"github.com/go-chi/chi/v5/middleware"
 	"github.com/go-chi/render"
@@ -28,9 +29,14 @@ type URLSaver interface {
 	SaveURL(urlToSave string, alias string) (int64, error)
 }
 
+type URLCache interface {
+	SetURL(alias string, url string, time time.Duration) error
+	GetUsedAliases() ([]string, error)
+}
+
 const aliasLength = 6
 
-func New(log *slog.Logger, urlSaver URLSaver) http.HandlerFunc {
+func New(log *slog.Logger, urlSaver URLSaver, cache URLCache) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		const op = "handlers.url.save.New"
 		log = log.With(
@@ -57,7 +63,7 @@ func New(log *slog.Logger, urlSaver URLSaver) http.HandlerFunc {
 
 		alias := req.Alias
 		if alias == "" {
-			alias = random.NewRandomString(aliasLength)
+			alias = random.GetUniqueRandomString(aliasLength, cache)
 		}
 
 		id, err := urlSaver.SaveURL(req.URL, alias)
@@ -73,6 +79,13 @@ func New(log *slog.Logger, urlSaver URLSaver) http.HandlerFunc {
 			return
 		}
 		log.Info("Url saved", slog.Int64("id", id), slog.String("alias", alias), slog.String("url", req.URL))
+
+		err = cache.SetURL(alias, req.URL, time.Hour*24)
+		if err != nil {
+			log.Error("Failed to set url in cache", slogUtil.Err(err))
+			render.JSON(w, r, resp.Error("Failed to set url in cache"))
+			return
+		}
 
 		render.JSON(w, r, Response{
 			Response: resp.OK(),
